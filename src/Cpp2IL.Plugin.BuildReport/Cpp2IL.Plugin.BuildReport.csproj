@@ -7,10 +7,10 @@
         <DebugType>embedded</DebugType>
     </PropertyGroup>
 
-    <PropertyGroup>
+<PropertyGroup>
         <Authors>Sam Byass (Samboy063)</Authors>
         <ContinuousIntegrationBuild Condition="'$(GITHUB_ACTIONS)' == 'true'">true</ContinuousIntegrationBuild>
-        <Copyright>Copyright © Samboy063 2022-2026</Copyright>
+        <Copyright>Copyright © Samboy063 2024</Copyright>
         <Description>Plugin for Cpp2IL</Description>
         <GeneratePackageOnBuild>true</GeneratePackageOnBuild>
         <PackageId>Samboy063.$(MSBuildProjectName)</PackageId>
@@ -19,6 +19,8 @@
         <PublishRepositoryUrl>true</PublishRepositoryUrl>
         <Title>$(MSBuildProjectName)</Title>
         <VersionPrefix>2022.1.0</VersionPrefix>
+        <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+        <Parallel>true</Parallel>
     </PropertyGroup>
 
     <ItemGroup>

@@ -48,6 +48,9 @@ public class CommandLineArgs
     [Option("output-to", HelpText = "Root directory to output to. Defaults to cpp2il_out in the current working directory.")]
     public string OutputRootDir { get; set; } = Path.GetFullPath("cpp2il_out");
 
+    [Option("type-filter", HelpText = "Comma-separated list of substrings; when set, only types whose name contains one of these are decompiled (case-sensitive). Useful for scoped/debug runs.")]
+    public string? TypeFilter { get; set; }
+
     //Flags
 
     [Option("verbose", HelpText = "Enable Verbose Logging.")]

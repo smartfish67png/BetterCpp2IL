@@ -8,6 +8,8 @@
         <LangVersion>11</LangVersion>
         <CopyLocalLockFileAssemblies>true</CopyLocalLockFileAssemblies>
         <GenerateDependencyFile>false</GenerateDependencyFile>
+        <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+        <Parallel>true</Parallel>
     </PropertyGroup>
 
     <PropertyGroup>

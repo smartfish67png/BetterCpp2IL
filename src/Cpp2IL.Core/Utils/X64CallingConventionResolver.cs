@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using Cpp2IL.Core.ISIL;
 using Cpp2IL.Core.Model.Contexts;
 using LibCpp2IL.PE;
@@ -45,6 +46,52 @@ public static class X64CallingConventionResolver
         };
     }
 
+    private static bool IsOversizedValueType(TypeAnalysisContext? type)
+    {
+        if (type == null || !type.IsValueType || type.IsEnumType)
+            return false;
+
+        var sys = type.AppContext.SystemTypes;
+        if (type == sys.SystemBooleanType || type == sys.SystemByteType || type == sys.SystemSByteType
+            || type == sys.SystemInt16Type || type == sys.SystemUInt16Type
+            || type == sys.SystemInt32Type || type == sys.SystemUInt32Type
+            || type == sys.SystemInt64Type || type == sys.SystemUInt64Type
+            || type == sys.SystemSingleType || type == sys.SystemDoubleType
+            || type == sys.SystemIntPtrType || type == sys.SystemUIntPtrType)
+            return false;
+
+        if (type.Namespace == "UnityEngine")
+        {
+            if (type.Name is "Vector3" or "Vector4" or "Quaternion" or "Matrix4x4" or "Ray" or "RaycastHit" or "Bounds" or "Color" or "Color32")
+                return true;
+            if (type.Name == "Vector2")
+                return false;
+        }
+
+        var fields = type.Fields.Where(f => !f.IsStatic).ToList();
+        if (fields.Count == 0)
+            return false;
+
+        var estimatedSize = 0;
+        foreach (var f in fields)
+        {
+            if (f.FieldType == sys.SystemDoubleType || f.FieldType == sys.SystemInt64Type || f.FieldType == sys.SystemUInt64Type)
+                estimatedSize += 8;
+            else if (f.FieldType == sys.SystemSingleType || f.FieldType == sys.SystemInt32Type || f.FieldType == sys.SystemUInt32Type)
+                estimatedSize += 4;
+            else if (f.FieldType == sys.SystemInt16Type || f.FieldType == sys.SystemUInt16Type || f.FieldType == sys.SystemCharType)
+                estimatedSize += 2;
+            else if (f.FieldType == sys.SystemByteType || f.FieldType == sys.SystemSByteType || f.FieldType == sys.SystemBooleanType)
+                estimatedSize += 1;
+            else if (f.FieldType?.IsValueType == true)
+                estimatedSize += 12;
+            else
+                estimatedSize += 8;
+        }
+
+        return estimatedSize != 1 && estimatedSize != 2 && estimatedSize != 4 && estimatedSize != 8;
+    }
+
     public static object[] ResolveForManaged(MethodAnalysisContext ctx)
     {
         // if (ctx.AppContext.Binary.is32Bit)
@@ -53,7 +100,7 @@ public static class X64CallingConventionResolver
         List<object> args = new();
 
         var addThis = !ctx.IsStatic;
-        var isReturningAnOversizedStructure = false; // TODO: Determine whether we return a structure and whether that structure is oversized.
+        var isReturningAnOversizedStructure = IsOversizedValueType(ctx.ReturnType);
 
         /*
         GCC:
@@ -178,11 +225,12 @@ public static class X64CallingConventionResolver
                 {
                     args.Add(new StackOffset((i - 4) * ptrSize));
                 }
+                i++;
             }
 
-            for (; i < ctx.Parameters.Count; i++)
+            foreach (var par in ctx.Parameters)
             {
-                AddParameter(ctx.Parameters[i]);
+                AddParameter(par);
             }
 
             AddParameter(null); // The MethodInfo argument

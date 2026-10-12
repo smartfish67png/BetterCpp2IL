@@ -52,6 +52,10 @@ public class Cpp2IlCorePlugin : Cpp2IlPlugin
         OutputFormatRegistry.Register<WasmMappingOutputFormat>();
         OutputFormatRegistry.Register<WasmNameSectionOutputFormat>();
 
+        //Mono (managed / JIT) Unity game support
+        OutputFormatRegistry.Register<MonoCSharpOutputFormat>();
+        OutputFormatRegistry.Register<MonoAssembliesOutputFormat>();
+
         Logger.VerboseNewline("\tRegistering built-in processing layers", "Core Plugin");
 
         ProcessingLayerRegistry.Register<AttributeAnalysisProcessingLayer>();

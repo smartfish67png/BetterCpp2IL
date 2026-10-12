@@ -9,6 +9,7 @@ using Cpp2IL.Core.ISIL;
 using Cpp2IL.Core.Logging;
 using Cpp2IL.Core.Utils;
 using LibCpp2IL;
+using LibCpp2IL.BinaryStructures;
 using LibCpp2IL.Metadata;
 using StableNameDotNet.Providers;
 
@@ -143,6 +144,8 @@ public class MethodAnalysisContext : HasGenericParameters, IMethodInfoProvider
             return _genericParameters;
         }
     }
+
+    public Il2CppRGCTXDefinition[] RgctXs => Definition?.RgctXs ?? [];
 
     private ushort Slot => Definition?.slot ?? ushort.MaxValue;
 

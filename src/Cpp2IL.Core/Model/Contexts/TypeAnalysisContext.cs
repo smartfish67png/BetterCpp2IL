@@ -51,6 +51,8 @@ public class TypeAnalysisContext : HasGenericParameters, ITypeInfoProvider
     /// </summary>
     public List<TypeAnalysisContext> NestedTypes { get; internal set; } = [];
 
+    public Il2CppRGCTXDefinition[] RgctXs => Definition?.RgctXs ?? [];
+
     protected override int CustomAttributeIndex => Definition?.CustomAttributeIndex ?? -1;
 
     public override AssemblyAnalysisContext CustomAttributeAssembly => DeclaringAssembly;

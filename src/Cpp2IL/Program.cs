@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
+using System.Drawing;
 using System.IO;
 using System.IO.Compression;
 using System.Linq;
@@ -10,13 +11,16 @@ using CommandLine;
 using Cpp2IL.Core;
 using Cpp2IL.Core.Api;
 using Cpp2IL.Core.Logging;
+using Cpp2IL.Core.OutputFormats;
 using Cpp2IL.Core.Utils;
+using Pastel;
 #if !DEBUG
 using Cpp2IL.Core.Exceptions;
 #endif
 using LibCpp2IL;
 using AssetRipper.Primitives;
 using Cpp2IL.Core.Extensions;
+using Cpp2IL.Core.Mono;
 
 namespace Cpp2IL;
 
@@ -38,7 +42,11 @@ internal static class Program
         else if (Directory.Exists(gamePath) && File.Exists(Path.Combine(gamePath, "GameAssembly.so")))
             HandleLinuxGamePath(gamePath, inputExeName, ref args);
         else if (Directory.Exists(gamePath))
+        {
+            if (HandleMonoGamePath(gamePath, inputExeName, ref args))
+                return;
             HandleWindowsGamePath(gamePath, inputExeName, ref args);
+        }
         else if (File.Exists(gamePath) && Path.GetExtension(gamePath).ToLowerInvariant() == ".apk")
             HandleSingleApk(gamePath, ref args);
         else if (File.Exists(gamePath) && Path.GetExtension(gamePath).ToLowerInvariant() is ".xapk" or ".apkm")
@@ -259,6 +267,41 @@ internal static class Program
             throw new SoftException($"Unable to determine a valid unity version (got {args.UnityVersion})");
 
         args.Valid = true;
+    }
+
+    private static bool HandleMonoGamePath(string gamePath, string? inputExeName, ref Cpp2IlRuntimeArgs args)
+    {
+        //A Mono (managed / JIT) Unity game ships standard .NET assemblies in <Exe>_Data/Managed
+        //instead of an IL2CPP binary + global-metadata.dat. Detect that here.
+
+        string? exeName = inputExeName;
+
+        //Prefer a *_Data folder that actually contains a Managed directory with dlls
+        exeName ??= Directory.GetDirectories(gamePath)
+            .Where(d => d.EndsWith("_Data") && Directory.Exists(Path.Combine(d, "Managed")) && Directory.GetFiles(Path.Combine(d, "Managed"), "*.dll").Length > 0)
+            .Select(d => d.Replace("_Data", ""))
+            .FirstOrDefault();
+
+        //Then fall back to an exe file in the root
+        exeName ??= Path.GetFileNameWithoutExtension(Directory.GetFiles(gamePath)
+            .FirstOrDefault(f => f.EndsWith(".exe") && !MiscUtils.BlacklistedExecutableFilenames.Any(f.EndsWith)));
+
+        if (exeName == null)
+            return false;
+
+        var managedDir = Path.Combine(gamePath, $"{exeName}_Data", "Managed");
+        if (!Directory.Exists(managedDir) || Directory.GetFiles(managedDir, "*.dll").Length == 0)
+            return false;
+
+        //If there's a GameAssembly binary, this is IL2CPP, not Mono - don't claim it.
+        if (File.Exists(Path.Combine(gamePath, "GameAssembly.dll")))
+            return false;
+
+        Logger.InfoNewline($"Detected Mono (managed / JIT) Unity game. Managed directory: {managedDir}", "Mono");
+        args.ManagedDirectory = managedDir;
+        args.IsMono = true;
+        args.Valid = true;
+        return true;
     }
 
     private static void HandleSingleApk(string gamePath, ref Cpp2IlRuntimeArgs args)
@@ -568,6 +611,13 @@ internal static class Program
             {
                 result.OutputFormats = options.OutputFormatIds.Select(OutputFormatRegistry.GetFormat).ToList();
                 Logger.VerboseNewline($"Selected output formats: [{string.Join(", ", options.OutputFormatIds)}]");
+
+                if (!string.IsNullOrEmpty(options.TypeFilter))
+                {
+                    var filter = new HashSet<string>(options.TypeFilter!.Split(new[] { ',' }, StringSplitOptions.RemoveEmptyEntries));
+                    CSharpSourceOutputFormat.TypeFilter = filter;
+                    Logger.VerboseNewline($"Applied type filter: [{string.Join(", ", filter)}]");
+                }
             }
             catch (Exception e)
             {
@@ -603,18 +653,11 @@ internal static class Program
     public static int Main(string[] args)
     {
         Console.OutputEncoding = System.Text.Encoding.UTF8;
-        Console.WriteLine(@"
-░░░░░░  ░░░░░░░ ░░░░░░░░ ░░░░░░░░ ░░░░░░░ ░░░░░░   ░░░░░░ ░░░░░░  ░░░░░░  ░░░░░░  ░░ ░░
-▒▒   ▒▒ ▒▒         ▒▒       ▒▒    ▒▒      ▒▒   ▒▒ ▒▒      ▒▒   ▒▒ ▒▒   ▒▒      ▒▒ ▒▒ ▒▒
-▒▒▒▒▒▒  ▒▒▒▒▒      ▒▒       ▒▒    ▒▒▒▒▒   ▒▒▒▒▒▒  ▒▒      ▒▒▒▒▒▒  ▒▒▒▒▒▒   ▒▒▒▒▒  ▒▒ ▒▒
-▓▓   ▓▓ ▓▓         ▓▓       ▓▓    ▓▓      ▓▓   ▓▓ ▓▓      ▓▓      ▓▓      ▓▓      ▓▓ ▓▓
-██████  ███████    ██       ██    ███████ ██   ██  ██████ ██      ██      ███████ ██ ███████");
-        Console.WriteLine($"\nVersion {Cpp2IlVersionString}\n");
-        Console.WriteLine("Enhanced by OmegaNatiry3 | Original by Samboy063\n");
-
+        PrintBanner();
         ConsoleLogger.Initialize();
 
-        Logger.InfoNewline("Running on " + Environment.OSVersion.Platform);
+        Logger.InfoNewline($"Running on {Environment.OSVersion.Platform} | .NET {Environment.Version}");
+        Logger.InfoNewline($"Memory: {GC.GetTotalMemory(false) / 1024 / 1024}MB allocated | Cores: {Environment.ProcessorCount}");
 
         try
         {
@@ -651,6 +694,36 @@ internal static class Program
 #endif
     }
 
+    private static void PrintBanner()
+    {
+        var sp66 = new string(' ', 66);
+        var sp11 = new string(' ', 11);
+        var sp45 = new string(' ', 45);
+
+        Console.WriteLine();
+        Console.WriteLine("    \u2554" + new string('\u2550', 66) + "\u2557");
+        Console.WriteLine("    \u2551" + sp66 + "\u2551");
+        Console.WriteLine("    \u2551" + "  CPP2IL - IL2CPP Decompiler & Source Reconstructor".Pastel(Color.FromArgb(0, 200, 255)) + sp11 + "  \u2551");
+        Console.WriteLine("    \u2551" + "  Enhanced Edition v2.0".Pastel(Color.FromArgb(100, 150, 255)) + sp45 + "\u2551");
+        Console.WriteLine("    \u2551" + sp66 + "\u2551");
+        Console.WriteLine("    \u255A" + new string('\u2550', 66) + "\u255D");
+
+        Console.WriteLine();
+        Console.WriteLine(@"
+   ░░░░░░  ░░░░░░░ ░░░░░░░░ ░░░░░░░░ ░░░░░░░ ░░░░░░   ░░░░░░ ░░░░░░  ░░░░░░  ░░░░░░  ░░ ░░
+   ▒▒   ▒▒ ▒▒         ▒▒       ▒▒    ▒▒      ▒▒   ▒▒ ▒▒      ▒▒   ▒▒ ▒▒   ▒▒      ▒▒ ▒▒ ▒▒
+   ▒▒▒▒▒▒  ▒▒▒▒▒      ▒▒       ▒▒    ▒▒▒▒▒   ▒▒▒▒▒▒  ▒▒      ▒▒▒▒▒▒  ▒▒▒▒▒▒   ▒▒▒▒▒  ▒▒ ▒▒
+   ▓▓   ▓▓ ▓▓         ▓▓       ▓▓    ▓▓      ▓▓   ▓▓ ▓▓      ▓▓      ▓▓      ▓▓      ▓▓ ▓▓
+   ██████  ███████    ██       ██    ███████ ██   ██  ██████ ██      ██      ███████ ██ ███████");
+
+        Console.WriteLine();
+        Console.WriteLine($"   Version {Cpp2IlVersionString}".Pastel(Color.FromArgb(150, 150, 150)));
+        Console.WriteLine($"   Enhanced by OmegaNatiry3 | Original by Samboy063".Pastel(Color.FromArgb(100, 100, 100)));
+        Console.WriteLine();
+        Console.WriteLine("   \u2500".Pastel(Color.FromArgb(60, 60, 60)) + new string('\u2500', 68).Pastel(Color.FromArgb(60, 60, 60)) + "\u2500".Pastel(Color.FromArgb(60, 60, 60)));
+        Console.WriteLine();
+    }
+
     public static int MainWithArgs(Cpp2IlRuntimeArgs runtimeArgs)
     {
         if (!runtimeArgs.Valid)
@@ -659,6 +732,10 @@ internal static class Program
         Cpp2IlApi.RuntimeOptions = runtimeArgs;
 
         var executionStart = DateTime.Now;
+        var stageStart = DateTime.Now;
+
+        Logger.InfoNewline("\n\u2554" + new string('\u2550', 58) + "\u2557", "Pipeline");
+        Logger.InfoNewline("\u2551 Starting pipeline...".Pastel(Color.FromArgb(0, 200, 255)), "Pipeline");
 
         if (runtimeArgs.OutputFormats != null)
         {
@@ -671,11 +748,13 @@ internal static class Program
         GCSettings.LatencyMode = runtimeArgs.LowMemoryMode ? GCLatencyMode.Interactive : GCLatencyMode.SustainedLowLatency;
 
         if (runtimeArgs.WasmFrameworkJsFile != null)
+        {
+            Logger.InfoNewline("\u2551 Parsing WASM framework...", "Pipeline");
             try
             {
                 var frameworkJs = File.ReadAllText(runtimeArgs.WasmFrameworkJsFile);
                 var remaps = WasmUtils.ExtractAndParseDynCallRemaps(frameworkJs);
-                Logger.InfoNewline($"Parsed {remaps.Count} dynCall remaps from {runtimeArgs.WasmFrameworkJsFile}");
+                Logger.InfoNewline($"  \u2713 Parsed {remaps.Count} dynCall remaps from {runtimeArgs.WasmFrameworkJsFile}");
                 LibCpp2IlBinaryRegistry.WasmRemappedDynCallFunctions = remaps;
             }
             catch (Exception e)
@@ -683,10 +762,18 @@ internal static class Program
                 LibCpp2IlBinaryRegistry.WasmRemappedDynCallFunctions = null;
                 Logger.WarnNewline($"Failed to parse dynCall remaps from Wasm Framework Javascript File: {e}. They will not be used, so you probably won't get method bodies!");
             }
+        }
         else
             LibCpp2IlBinaryRegistry.WasmRemappedDynCallFunctions = null;
 
+        Logger.InfoNewline("\u2551 Initializing IL2CPP metadata...", "Pipeline");
+        stageStart = DateTime.Now;
+
+        if (runtimeArgs.IsMono)
+            return RunMonoPipeline(runtimeArgs);
+
         Cpp2IlApi.InitializeLibCpp2Il(runtimeArgs.PathToAssembly, runtimeArgs.PathToMetadata, runtimeArgs.UnityVersion);
+        Logger.InfoNewline($"  \u2713 Initialized in {(DateTime.Now - stageStart).TotalSeconds:F1}s");
 
         if (runtimeArgs.LowMemoryMode)
             GC.Collect();
@@ -695,14 +782,20 @@ internal static class Program
             Cpp2IlApi.CurrentAppContext.PutExtraData(key, value);
 
         //Pre-process processing layers, allowing them to stop others from running
-        Logger.InfoNewline("Pre-processing processing layers...");
+        Logger.InfoNewline("\u2551 Pre-processing layers...", "Pipeline");
+        stageStart = DateTime.Now;
         var layers = runtimeArgs.ProcessingLayersToRun.Clone();
         RunProcessingLayers(runtimeArgs, processingLayer => processingLayer.PreProcess(Cpp2IlApi.CurrentAppContext, layers));
         runtimeArgs.ProcessingLayersToRun = layers;
+        Logger.InfoNewline($"  \u2713 Pre-processing complete in {(DateTime.Now - stageStart).TotalSeconds:F1}s");
 
         //Run processing layers
-        Logger.InfoNewline("Invoking processing layers...");
+        Logger.InfoNewline("\u2551 Running processing layers...", "Pipeline");
+        stageStart = DateTime.Now;
         RunProcessingLayers(runtimeArgs, processingLayer => processingLayer.Process(Cpp2IlApi.CurrentAppContext));
+        Logger.InfoNewline($"  \u2713 Processing complete in {(DateTime.Now - stageStart).TotalSeconds:F1}s");
+
+        Logger.InfoNewline("\u255A" + new string('\u2550', 58) + "\u255D", "Pipeline");
 
         var outputStart = DateTime.Now;
 
@@ -732,7 +825,48 @@ internal static class Program
 
         Cpp2IlPluginManager.CallOnFinish();
 
-        Logger.InfoNewline($"Done. Total execution time: {(DateTime.Now - executionStart).TotalMilliseconds}ms");
+        var totalElapsed = DateTime.Now - executionStart;
+        Logger.InfoNewline("");
+        Logger.InfoNewline("\u2554" + new string('\u2550', 58) + "\u2557", "Pipeline");
+        Logger.InfoNewline(("\u2551 Pipeline complete!").Pastel(Color.FromArgb(0, 255, 100)), "Pipeline");
+        Logger.InfoNewline($"\u2551 Total time: {totalElapsed.TotalMinutes:F1}m {totalElapsed.Seconds:D2}s".Pastel(Color.FromArgb(200, 200, 200)), "Pipeline");
+        Logger.InfoNewline($"\u2551 Memory: {GC.GetTotalMemory(true) / 1024 / 1024}MB".Pastel(Color.FromArgb(200, 200, 200)), "Pipeline");
+        Logger.InfoNewline("\u255A" + new string('\u2550', 58) + "\u255D", "Pipeline");
+        return 0;
+    }
+
+    private static int RunMonoPipeline(Cpp2IlRuntimeArgs runtimeArgs)
+    {
+        var executionStart = DateTime.Now;
+
+        Logger.InfoNewline("\n\u2554" + new string('\u2550', 58) + "\u2557", "Pipeline");
+        Logger.InfoNewline("\u2551 Starting Mono (managed) pipeline...".Pastel(Color.FromArgb(0, 200, 255)), "Pipeline");
+
+        Logger.InfoNewline("\u2551 Loading Mono managed assemblies...", "Pipeline");
+        var stageStart = DateTime.Now;
+        MonoGameContext.Load(runtimeArgs.ManagedDirectory!);
+        Logger.InfoNewline($"  \u2713 Loaded {MonoGameContext.Current!.Assemblies.Count} assembly(ies), {MonoGameContext.Current.TotalTypeCount} types in {(DateTime.Now - stageStart).TotalSeconds:F1}s", "Pipeline");
+
+        if (runtimeArgs.OutputFormats == null)
+        {
+            Logger.WarnNewline("No output format requested. Try --output-as=mono_csharp or --output-as=mono_assemblies");
+            return 0;
+        }
+
+        foreach (var format in runtimeArgs.OutputFormats)
+        {
+            if (runtimeArgs.LowMemoryMode)
+                GC.Collect();
+
+            Logger.InfoNewline($"Outputting as {format.OutputFormatName} to {runtimeArgs.OutputRootDirectory}...");
+            format.DoOutput(null!, runtimeArgs.OutputRootDirectory);
+        }
+
+        var totalElapsed = DateTime.Now - executionStart;
+        Logger.InfoNewline("\u255A" + new string('\u2550', 58) + "\u255D", "Pipeline");
+        Logger.InfoNewline(("\u2551 Mono pipeline complete!").Pastel(Color.FromArgb(0, 255, 100)), "Pipeline");
+        Logger.InfoNewline($"\u2551 Total time: {totalElapsed.TotalMinutes:F1}m {totalElapsed.Seconds:D2}s".Pastel(Color.FromArgb(200, 200, 200)), "Pipeline");
+        Logger.InfoNewline("\u255A" + new string('\u2550', 58) + "\u255D", "Pipeline");
         return 0;
     }
 
@@ -742,7 +876,7 @@ internal static class Program
         {
             var processorStart = DateTime.Now;
 
-            Logger.InfoNewline($"    {processingLayer.Name}...");
+            Logger.InfoNewline($"\u2551   \u25B6 {processingLayer.Name}...");
 
 #if !DEBUG
                 try
@@ -761,7 +895,8 @@ internal static class Program
             if (runtimeArgs.LowMemoryMode)
                 GC.Collect();
 
-            Logger.InfoNewline($"    {processingLayer.Name} finished in {(DateTime.Now - processorStart).TotalMilliseconds}ms");
+            var elapsed = (DateTime.Now - processorStart).TotalSeconds;
+            Logger.InfoNewline($"  \u2713 {processingLayer.Name} finished in {elapsed:F1}s");
         }
     }
 

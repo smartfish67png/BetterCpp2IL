@@ -15,9 +15,9 @@ launchsettings.json
 packages/
 
 # Output directories
-cpp2il_out/
-output_*/
-output*/
+/cpp2il_out/
+/output_*/
+/output*/
 
 # OS files
 .DS_Store
@@ -30,3 +30,13 @@ lcov.info
 # Rider
 .idea/
 *.sln.iml
+
+# Test and scratch logs
+*.log
+/baseline_out/
+/test_out/
+/libcpp2il/
+bool_debug.txt
+err.txt
+out.txt
+

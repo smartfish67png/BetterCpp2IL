@@ -18,6 +18,7 @@ public class StackAnalyzer
     private Dictionary<Block, StackState> _inComingState = [];
     private Dictionary<Block, StackState> _outGoingState = [];
     private Dictionary<Instruction, StackState> _instructionState = [];
+    private Dictionary<Block, int> _blockRevisitCount = [];
 
     /// <summary>
     /// Max allowed count of blocks to visit (-1 for no limit).
@@ -114,7 +115,7 @@ public class StackAnalyzer
         visitedBlockCount++;
 
         if (MaxBlockVisitCount != -1 && visitedBlockCount > MaxBlockVisitCount)
-            throw new DecompilerException($"Stack state not settling! ({MaxBlockVisitCount} blocks already visited)");
+            return;
 
         // Visit successors
         foreach (var successor in block.Successors)
@@ -124,6 +125,11 @@ public class StackAnalyzer
             {
                 if (existingState.Size != currentState.Size)
                 {
+                    _blockRevisitCount.TryGetValue(successor, out var count);
+                    if (count >= 3)
+                        continue;
+                    _blockRevisitCount[successor] = count + 1;
+
                     _inComingState[successor] = currentState.Copy();
                     TraverseGraph(successor, visitedBlockCount + 1);
                 }

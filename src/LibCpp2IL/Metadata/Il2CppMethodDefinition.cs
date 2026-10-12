@@ -140,6 +140,31 @@ public class Il2CppMethodDefinition : ReadableClass
     
     public MethodImplAttributes MethodImplAttributes => (MethodImplAttributes)(iflags & ~0xF000);
 
+    public Il2CppRGCTXDefinition[] RgctXs
+    {
+        get
+        {
+            if (MetadataVersion < 24.2f)
+            {
+                if (OwningContext.Metadata.RgctxDefinitions == null || rgctxCount <= 0)
+                    return [];
+                return OwningContext.Metadata.RgctxDefinitions.Skip(rgctxStartIndex).Take(rgctxCount).ToArray();
+            }
+
+            var cgm = DeclaringType?.CodeGenModule;
+
+            if (cgm == null)
+                return [];
+
+            var rangePair = cgm.RGCTXRanges.FirstOrDefault(r => r.token == token);
+
+            if (rangePair == null)
+                return [];
+
+            return OwningContext.Binary.GetRgctxDataForPair(cgm, rangePair);
+        }
+    }
+
     public override string? ToString()
     {
         return $"Il2CppMethodDefinition[Name='{Name}', ReturnType={ReturnType}, DeclaringType={DeclaringType}]";

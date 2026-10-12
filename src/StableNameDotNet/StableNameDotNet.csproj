@@ -16,6 +16,8 @@
         <TargetFramework>netstandard2.0</TargetFramework> 
         <LangVersion>12</LangVersion>
         <VersionPrefix>0.1.0</VersionPrefix>
+        <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+        <Parallel>true</Parallel>
     </PropertyGroup>
 
 </Project>

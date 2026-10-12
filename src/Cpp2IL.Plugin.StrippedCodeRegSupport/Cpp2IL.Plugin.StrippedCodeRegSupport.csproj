@@ -19,6 +19,8 @@
         <PublishRepositoryUrl>true</PublishRepositoryUrl>
         <Title>$(MSBuildProjectName)</Title>
         <VersionPrefix>2022.1.0</VersionPrefix>
+        <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+        <Parallel>true</Parallel>
     </PropertyGroup>
   
     <ItemGroup>

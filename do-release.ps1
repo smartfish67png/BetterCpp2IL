@@ -65,31 +65,38 @@ $null = New-Item -ItemType Directory -Force -Path $ArtifactsDir
 
 Write-Host "Building all Nuget packages..."
 
+# Build NuGet packages in parallel
+Write-Host "Building NuGet packages in parallel..."
+$nugetBuildJobs = @()
+
 foreach($proj in $NugetPackages) 
 {
-    Write-Host "    Building $proj..."
-    $projDir = Join-Path $ProjectRoot $proj
-    $projBuildDir = Join-Path $projDir "bin\Release"
+    $job = Start-Job -ScriptBlock {
+        param($proj, $ProjectRoot, $version, $ArtifactsDir)
+        $projDir = Join-Path $ProjectRoot $proj
+        $projBuildDir = Join-Path $projDir "bin\Release"
+        
+        $null = dotnet build -c Release /p:VersionSuffix=$version $projDir
+        
+        $files = Get-ChildItem $projBuildDir -Filter "*.nupkg"
+        if($files.Count -ne 1)
+        {
+            Write-Host "Error: Expected 1 nupkg file in $projBuildDir, found $($files.Count)"
+            exit 1
+        }
+        
+        $nupkgFileName = $files[0].Name
+        $nupkgFile = $files[0].FullName
+        $nupkgDestFile = Join-Path $ArtifactsDir $nupkgFileName
+        Copy-Item $nupkgFile $nupkgDestFile
+        return $proj
+    } -ArgumentList $proj, $ProjectRoot, $version, $ArtifactsDir
     
-    $null = dotnet build -c Release /p:VersionSuffix=$version $projDir
-    
-    # Should only be one nupkg file in the bin directory 
-    $files = Get-ChildItem $projBuildDir -Filter "*.nupkg"
-   
-    if($files.Count -ne 1)
-    {
-        Write-Host "Error: Expected 1 nupkg file in $projBuildDir, found $($files.Count)"
-        exit 1
-    }
-    
-    $nupkgFileName = $files[0].Name
-    $nupkgFile = $files[0].FullName
-    $nupkgDestFile = Join-Path $ArtifactsDir $nupkgFileName
-   
-    Write-Host "    Copying $nupkgFileName to artifacts directory..."
-    
-    Copy-Item $nupkgFile $nupkgDestFile
+    $nugetBuildJobs += $job
+    Write-Host "    Started parallel build for $proj"
 }
+
+$nugetBuildJobs | ForEach-Object { $_.Wait() }
 
 cd $MainCommandLineAppDir
 
@@ -169,29 +176,38 @@ Set-Location $ProjectRoot
 
 Write-Host "Building plugins..."
 
+# Build plugins in parallel
+Write-Host "Building plugins in parallel..."
+$pluginBuildJobs = @()
+
 foreach($plugin in $Plugins) 
 {
-    Write-Host "    Building $plugin..."
-    $pluginDir = Join-Path $ProjectRoot $plugin
-    $pluginBuildDir = Join-Path $pluginDir "bin\Release"
+    $job = Start-Job -ScriptBlock {
+        param($plugin, $ProjectRoot, $ArtifactsDir)
+        $pluginDir = Join-Path $ProjectRoot $plugin
+        $pluginBuildDir = Join-Path $pluginDir "bin\Release"
+        
+        if (Test-Path $pluginBuildDir) {
+            Remove-Item -Recurse -Force $pluginBuildDir
+        }
+        
+        $null = dotnet build -c Release $pluginDir
+        
+        $directories = Get-ChildItem $pluginBuildDir -Directory
+        $pluginBuildDir = $directories[0].FullName
+        
+        $pluginFileName = "$plugin.dll"
+        $pluginFile = Join-Path $pluginBuildDir $pluginFileName
+        $pluginDestFile = Join-Path $ArtifactsDir $pluginFileName
+        Copy-Item $pluginFile $pluginDestFile
+        return $plugin
+    } -ArgumentList $plugin, $ProjectRoot, $ArtifactsDir
     
-    if(Test-Path $pluginBuildDir)
-    {
-        Remove-Item -Recurse -Force $pluginBuildDir
-    }
-    
-    $null = dotnet build -c Release $pluginDir
-    
-    $directories = Get-ChildItem $pluginBuildDir -Directory
-    $pluginBuildDir = $directories[0].FullName
-    
-    $pluginFileName = "$plugin.dll"
-    $pluginFile = Join-Path $pluginBuildDir $pluginFileName
-    $pluginDestFile = Join-Path $ArtifactsDir $pluginFileName
-    
-    Write-Host "    Copying $pluginFileName to artifacts directory..."
-    Copy-Item $pluginFile $pluginDestFile
+    $pluginBuildJobs += $job
+    Write-Host "    Started parallel build for $plugin"
 }
+
+$pluginBuildJobs | ForEach-Object { $_.Wait() }
 
 foreach($plugin in $ZippedPlugins) 
 {

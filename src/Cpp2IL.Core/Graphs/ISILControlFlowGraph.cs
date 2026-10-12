@@ -68,17 +68,13 @@ public class ISILControlFlowGraph
         Build(instructions);
     }
 
-    private bool TryGetTargetJumpInstructionIndex(Instruction instruction, out int jumpInstructionIndex)
+    private static bool TryGetTargetJumpInstructionIndex(Instruction instruction, out int jumpInstructionIndex)
     {
         jumpInstructionIndex = 0;
-        try
+        if (instruction.Operands.Count > 0 && instruction.Operands[0] is Instruction target)
         {
-            jumpInstructionIndex = ((Instruction)instruction.Operands[0]).Index;
+            jumpInstructionIndex = target.Index;
             return true;
-        }
-        catch
-        {
-            // ignore
         }
 
         return false;
@@ -407,9 +403,14 @@ public class ISILControlFlowGraph
         if (block.BlockType is BlockType.Fall)
             return;
 
-        var jump = block.Instructions.Last();
+        if (block.Instructions.Count == 0)
+            return;
 
-        var targetInstruction = jump.Operands[0] as Instruction;
+        var jump = block.Instructions[^1];
+
+        var targetInstruction = jump.Operands.Count > 0 ? jump.Operands[0] as Instruction : null;
+        if (targetInstruction == null)
+            return;
 
         var destination = FindBlockByInstruction(targetInstruction);
 
@@ -420,8 +421,9 @@ public class ISILControlFlowGraph
             return;
         }
 
-
         int index = destination.Instructions.FindIndex(instruction => instruction == targetInstruction);
+        if (index < 0)
+            return;
 
         var targetNode = SplitAndCreate(destination, index);
 

@@ -1,4 +1,4 @@
-﻿using System.Collections.Generic;
+using System.Collections.Generic;
 
 namespace Cpp2IL.Core.Graphs;
 
@@ -25,9 +25,7 @@ public class DominatorInfo
     {
         if (a == b)
             return true;
-        if (Dominators.ContainsKey(b) && Dominators.ContainsKey(a))
-            return Dominators[b].Contains(a);
-        return false;
+        return Dominators.TryGetValue(b, out var doms) && doms.Contains(a);
     }
 
     private void BuildDominanceTree()
@@ -139,14 +137,19 @@ public class DominatorInfo
         {
             if (block.Predecessors.Count < 2) continue;
 
+            ImmediateDominators.TryGetValue(block, out var idomBlock);
+
             foreach (var predecessor in block.Predecessors)
             {
                 var runner = predecessor;
 
-                while (runner != ImmediateDominators[block] && runner != null)
+                while (runner != null && runner != idomBlock)
                 {
-                    DominanceFrontier[runner].Add(block);
-                    runner = ImmediateDominators[runner];
+                    if (DominanceFrontier.TryGetValue(runner, out var frontier))
+                        frontier.Add(block);
+
+                    if (!ImmediateDominators.TryGetValue(runner, out runner))
+                        break;
                 }
             }
         }
@@ -183,11 +186,14 @@ public class DominatorInfo
             if (candidate == block)
                 continue;
 
-            var count = dominators[candidate].Count;
-            if (count > closestCount)
+            if (dominators.TryGetValue(candidate, out var candDoms))
             {
-                closestCount = count;
-                closest = candidate;
+                var count = candDoms.Count;
+                if (count > closestCount)
+                {
+                    closestCount = count;
+                    closest = candidate;
+                }
             }
         }
 

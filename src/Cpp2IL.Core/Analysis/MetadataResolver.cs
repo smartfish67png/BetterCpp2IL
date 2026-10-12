@@ -7,6 +7,7 @@ using Cpp2IL.Core.ISIL;
 using Cpp2IL.Core.Model.Contexts;
 using Cpp2IL.Core.Utils;
 using LibCpp2IL;
+using LibCpp2IL.BinaryStructures;
 
 namespace Cpp2IL.Core.Analysis;
 
@@ -17,6 +18,7 @@ public static class MetadataResolver
         ResolveCalls(method);
         ResolveGetter(method);
         ResolveMetadataUsages(method);
+        ResolveRgctxUsages(method);
     }
 
     /// <summary>
@@ -97,7 +99,7 @@ public static class MetadataResolver
                 if (memory.Base is not LocalVariable local || local?.Type == null)
                     continue;
 
-                var field = local.Type.Fields.FirstOrDefault(f => f.BackingData?.FieldOffset == memory.Addend);
+                var field = FindFieldByOffset(local.Type, memory.Addend);
 
                 if (field != null)
                 {
@@ -246,15 +248,36 @@ public static class MetadataResolver
             if (GetReceiver(instruction) is not { } receiver || AllocatedType(receiver, definitions) is not { } allocatedType)
                 continue;
 
-            var constructor = candidates.FirstOrDefault(c => !c.IsStatic && c.Name == ".ctor" && ReferenceEquals(c.DeclaringType, allocatedType));
-            if (constructor == null)
+            // The call targets the base type's constructor, not the allocated type's own .ctor, so a
+            // candidate's DeclaringType rarely equals allocatedType. Prefer a .ctor whose declaring type
+            // is the allocated type itself or one of its base types; IL2CPP frequently shares the
+            // underlying base-ctor code across sibling types, so fall back to any .ctor otherwise.
+            var ctors = candidates.Where(c => !c.IsStatic && c.Name == ".ctor").ToList();
+            if (ctors.Count == 0)
                 continue;
+
+            var constructor = ctors.FirstOrDefault(c => ReferenceEquals(c.DeclaringType, allocatedType))
+                            ?? ctors.FirstOrDefault(c => IsInBaseChain(allocatedType, c.DeclaringType))
+                            ?? ctors[0];
 
             instruction.Operands[0] = constructor;
             changed = true;
         }
 
         return changed;
+    }
+
+    // Returns true if candidate is type itself or appears somewhere in type's base-type chain.
+    private static bool IsInBaseChain(TypeAnalysisContext type, TypeAnalysisContext? candidate)
+    {
+        for (var current = type.BaseType; current != null; current = current.BaseType)
+        {
+            if (ReferenceEquals(current, candidate))
+                return true;
+            if (current.Namespace == "System" && current.Name is "Object" or "ValueType")
+                break;
+        }
+        return false;
     }
 
     // Follow SSA copies from a local back to the Newobj that produced the value
@@ -441,5 +464,162 @@ public static class MetadataResolver
 
             instr.Operands[0] = new FieldReference(field, local, (int)memory.Addend);
         }
+    }
+
+    /// <summary>
+    /// Finds the field at an IL2CPP layout offset, walking up the base-type hierarchy so that
+    /// accesses into inherited members resolve (their offset is relative to the full object layout,
+    /// not just the most-derived type).
+    /// </summary>
+    private static FieldAnalysisContext? FindFieldByOffset(TypeAnalysisContext? type, long offset)
+    {
+        for (var current = type; current != null; current = current.BaseType)
+        {
+            var field = current.Fields.FirstOrDefault(f => f.BackingData?.FieldOffset == offset);
+            if (field != null)
+                return field;
+
+            if (current.Namespace == "System" && current.Name is "Object" or "ValueType")
+                break;
+        }
+        return null;
+    }
+
+    /// <summary>
+    /// Resolves loads from the runtime RGCTX (Runtime Generic Context) table for generic methods and types
+    /// into concrete <see cref="TypeAnalysisContext"/> or <see cref="RuntimeMethodInfoAnalysisContext"/> operands.
+    /// </summary>
+    public static bool ResolveRgctxUsages(MethodAnalysisContext method)
+    {
+        var methodRgctx = method.RgctXs;
+        var typeRgctx = method.DeclaringType?.RgctXs ?? [];
+
+        if (methodRgctx.Length == 0 && typeRgctx.Length == 0)
+            return false;
+
+        var ptrSize = method.AppContext.Binary.is32Bit ? 4 : 8;
+        var methodInfoRgctxOffset = ptrSize * 7; // offset of rgctx_data in MethodInfo: 56 on 64-bit, 28 on 32-bit
+        var classRgctxOffset = ptrSize * 10;     // offset of rgctx_data in Il2CppClass: 80 on 64-bit, 40 on 32-bit
+
+        // 1. Identify which locals hold the method's or type's rgctx_data pointer.
+        var methodRgctxLocals = new HashSet<LocalVariable>();
+        var typeRgctxLocals = new HashSet<LocalVariable>();
+
+        foreach (var instruction in method.ControlFlowGraph!.Instructions)
+        {
+            if (instruction.OpCode != OpCode.Move || instruction.Operands.Count < 2)
+                continue;
+
+            if (instruction.Operands[0] is not LocalVariable dest)
+                continue;
+
+            if (instruction.Operands[1] is MemoryOperand mem && mem.Base is LocalVariable baseLocal)
+            {
+                // From MethodInfo* -> rgctx_data
+                if ((baseLocal.IsMethodInfo || baseLocal.Name == "methodInfo") && mem.Addend == methodInfoRgctxOffset)
+                {
+                    methodRgctxLocals.Add(dest);
+                }
+                // From class* -> rgctx_data
+                else if (mem.Addend == classRgctxOffset)
+                {
+                    typeRgctxLocals.Add(dest);
+                }
+            }
+            // Propagate through moves
+            else if (instruction.Operands[1] is LocalVariable srcLocal)
+            {
+                if (methodRgctxLocals.Contains(srcLocal))
+                    methodRgctxLocals.Add(dest);
+                else if (typeRgctxLocals.Contains(srcLocal))
+                    typeRgctxLocals.Add(dest);
+            }
+        }
+
+        var changed = false;
+
+        // 2. Resolve [rgctxLocal + (slot * ptrSize)] loads.
+        foreach (var instruction in method.ControlFlowGraph.Instructions)
+        {
+            if (instruction.OpCode != OpCode.Move || instruction.Operands.Count < 2)
+                continue;
+
+            if (instruction.Operands[1] is not MemoryOperand memory || memory.Base is not LocalVariable baseLocal)
+                continue;
+
+            if (memory.Index != null || memory.Scale != 0 || memory.Addend < 0)
+                continue;
+
+            var isMethodRgctx = methodRgctxLocals.Contains(baseLocal);
+            var isTypeRgctx = typeRgctxLocals.Contains(baseLocal);
+
+            if (!isMethodRgctx && !isTypeRgctx)
+            {
+                // Heuristic fallback: if baseLocal is named "rgctx" or has methodInfo base and slot fits
+                if (baseLocal.Name.ToLowerInvariant().Contains("rgctx"))
+                {
+                    if (methodRgctx.Length > 0)
+                        isMethodRgctx = true;
+                    else if (typeRgctx.Length > 0)
+                        isTypeRgctx = true;
+                }
+            }
+
+            if (!isMethodRgctx && !isTypeRgctx)
+                continue;
+
+            var slotIndex = (int)(memory.Addend / ptrSize);
+
+            Il2CppRGCTXDefinition? rgctxDef = null;
+            if (isMethodRgctx && slotIndex < methodRgctx.Length)
+                rgctxDef = methodRgctx[slotIndex];
+            else if (isTypeRgctx && slotIndex < typeRgctx.Length)
+                rgctxDef = typeRgctx[slotIndex];
+            else if (slotIndex < methodRgctx.Length)
+                rgctxDef = methodRgctx[slotIndex];
+            else if (slotIndex < typeRgctx.Length)
+                rgctxDef = typeRgctx[slotIndex];
+
+            if (rgctxDef == null)
+                continue;
+
+            switch (rgctxDef.type)
+            {
+                case Il2CppRGCTXDataType.IL2CPP_RGCTX_DATA_TYPE:
+                case Il2CppRGCTXDataType.IL2CPP_RGCTX_DATA_CLASS:
+                case Il2CppRGCTXDataType.IL2CPP_RGCTX_DATA_ARRAY:
+                {
+                    var resolvedType = rgctxDef.Type?.ToContext(method.AppContext);
+                    if (resolvedType != null)
+                    {
+                        instruction.Operands[1] = resolvedType;
+                        if (instruction.Operands[0] is LocalVariable destLocal)
+                            destLocal.Type = resolvedType;
+                        changed = true;
+                    }
+                    break;
+                }
+                case Il2CppRGCTXDataType.IL2CPP_RGCTX_DATA_METHOD:
+                case Il2CppRGCTXDataType.IL2CPP_RGCTX_DATA_CONSTRAINED:
+                {
+                    var methodSpec = rgctxDef.MethodSpec;
+                    if (methodSpec?.MethodDefinition != null)
+                    {
+                        var resolvedMethod = method.AppContext.ResolveContextForMethod(methodSpec.MethodDefinition);
+                        if (resolvedMethod != null)
+                        {
+                            var rmi = new RuntimeMethodInfoAnalysisContext(resolvedMethod, resolvedMethod.DeclaringType?.DeclaringAssembly ?? method.DeclaringType?.DeclaringAssembly!);
+                            instruction.Operands[1] = rmi;
+                            if (instruction.Operands[0] is LocalVariable destLocal)
+                                destLocal.Type = rmi;
+                            changed = true;
+                        }
+                    }
+                    break;
+                }
+            }
+        }
+
+        return changed;
     }
 }

@@ -14,6 +14,10 @@ public class Cpp2IlRuntimeArgs
     public string PathToAssembly = null!;
     public string PathToMetadata = null!;
 
+    //Mono backend variables (used when the game is a Mono (non-IL2CPP) Unity game)
+    public bool IsMono;
+    public string? ManagedDirectory;
+
     public string? WasmFrameworkJsFile;
 
     public List<Cpp2IlProcessingLayer> ProcessingLayersToRun = [];

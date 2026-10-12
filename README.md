@@ -25,9 +25,13 @@ and aggressive copy propagation.
 - **Type Propagation** - Resolves local variable types through method analysis
 - **Control Flow Recovery** - Reconstructs if/else, loops, and switch statements
 - **Property & Event Detection** - Identifies get_/set_ methods as C# properties/events
-- **Null-Check Elimination** - Removes Unity runtime null-check boilerplate
+- **Null-Check Elimination** - Removes Unity runtime null-check boilerplate and collapses guard clauses
 - **Copy Propagation** - Eliminates redundant local-to-local moves from phi destruction
 - **Operator Resolution** - Converts op_Equality, op_Addition, etc. to C# operators
+- **Base-Type Field Resolution** - Walks the full object layout (including inherited fields) to recover field accesses from IL2CPP offsets
+- **Method-Info Argument Stripping** - Drops the trailing native `Il2CppMethodInfo*` argument emitted by IL2CPP so calls render with correct C# signatures
+- **Constant-Receiver Recovery** - Recovers `this` when the object receiver is lost to a constant literal
+- **Traceable Unresolved Calls** - Names unresolved native calls as `/* extern: Type.Method */` (or `/* extern_0xADDR */`) instead of collapsing them to a blank `/* extern */`
 - **Multi-Platform** - Supports Windows, Linux, macOS x64/arm64, WebAssembly, and PS4
 
 ## Quick Start
@@ -42,6 +46,28 @@ Cpp2IL --game-path="C:\Path\To\game.apk"
 ```
 
 Output will be written to `cpp2il_out/` by default.
+
+## Two Decompilation Pipelines
+
+Cpp2IL offers two complementary ways to recover C# from IL2CPP, each with different
+strengths. Use whichever fits your goal:
+
+1. **`--output-as=csharp_source`** (default) — a hand-rolled AST printer that walks the
+   recovered instruction-set-independent language (ISIL). It produces *semantically faithful*
+   method bodies (real field accesses, real control flow) but with some syntactic artifacts:
+   unresolved native/virtual calls render as `/* extern: Type.Method */` (or `/* extern_0xADDR */`)
+   and a few IL2CPP runtime handles as `/* [...] */`. Best for reading actual game **logic**.
+
+2. **`--output-as=dll_il_recovery`** — reconstructs real IL into managed `.dll` files (via
+   AsmResolver), which you then decompile with a mature tool such as **ILSpy**
+   (`dotnet tool install --global ilspycmd` then
+   `ilspycmd Game.dll -p -o out/`). This recovers perfect **class structure, method
+   signatures, and virtual/base-constructor calls** (vtable/interface-slot aware), but the
+   recovered IL bodies can be invalid for some games (the IL generator lowers `Il2CppMethodInfo*`
+   / `Il2CppClass*` handles to `System.IntPtr`). Best for **structure / signatures / naming**.
+
+> Tip: combine both. Use `dll_il_recovery` + ILSpy to get clean type/method names and the
+> class hierarchy, then cross-reference the `csharp_source` output for the actual method bodies.
 
 ## Usage
 

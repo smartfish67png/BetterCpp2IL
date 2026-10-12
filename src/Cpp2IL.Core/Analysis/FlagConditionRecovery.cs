@@ -37,7 +37,7 @@ public static class FlagConditionRecovery
                 if (instruction.OpCode != OpCode.ConditionalJump)
                     continue;
 
-                if (instruction.Operands[1] is not LocalVariable condition)
+                if (instruction.Operands.Count < 2 || instruction.Operands[1] is not LocalVariable condition)
                     continue;
 
                 if (!TryClassify(condition, defOf, out var relop, out var op0, out var op1))
@@ -46,6 +46,9 @@ public static class FlagConditionRecovery
                 // Rewrite the condition's defining instruction in place into a single comparison.
                 // Its destination (the condition local the branch reads) is preserved.
                 var definition = defOf[condition];
+                if (definition.Operands.Count == 0)
+                    continue;
+
                 definition.OpCode = relop;
                 definition.Operands = new List<object> { definition.Operands[0], op0!, op1! };
             }
@@ -81,7 +84,7 @@ public static class FlagConditionRecovery
         switch (definition.OpCode)
         {
             case OpCode.Not:
-                var inner = AsLocal(definition.Operands[1]);
+                var inner = definition.Operands.Count > 1 ? AsLocal(definition.Operands[1]) : null;
                 if (IsZeroFlag(inner, defOf, out op0, out op1)) { relop = OpCode.CheckNotEqual; return true; }          // !ZF        => !=  (jne)
                 if (IsSignFlag(inner, defOf, out op0, out op1)) { relop = OpCode.CheckGreaterOrEqual; return true; }    // !SF        => >=  (jns)
                 if (IsSignEqualsOverflow(inner, defOf, out op0, out op1)) { relop = OpCode.CheckLess; return true; }    // !(SF==OF)  => <   (jl/jb)
@@ -89,7 +92,7 @@ public static class FlagConditionRecovery
 
             case OpCode.CheckEqual:
                 // SF == OF  =>  a >= b   (jge/jae)
-                if (IsSignFlag(AsLocal(definition.Operands[1]), defOf, out op0, out op1)) { relop = OpCode.CheckGreaterOrEqual; return true; }
+                if (definition.Operands.Count > 1 && IsSignFlag(AsLocal(definition.Operands[1]), defOf, out op0, out op1)) { relop = OpCode.CheckGreaterOrEqual; return true; }
                 return false;
 
             case OpCode.And:
@@ -112,7 +115,7 @@ public static class FlagConditionRecovery
     {
         op0 = op1 = null;
         var def = Def(local, defOf);
-        if (def is not { OpCode: OpCode.CheckEqual } || !IsZeroConstant(def.Operands[2]))
+        if (def is not { OpCode: OpCode.CheckEqual } || def.Operands.Count < 3 || !IsZeroConstant(def.Operands[2]))
             return false;
         return IsSubtraction(AsLocal(def.Operands[1]), defOf, out op0, out op1);
     }
@@ -122,7 +125,7 @@ public static class FlagConditionRecovery
     {
         op0 = op1 = null;
         var def = Def(local, defOf);
-        if (def is not { OpCode: OpCode.CheckLess } || !IsZeroConstant(def.Operands[2]))
+        if (def is not { OpCode: OpCode.CheckLess } || def.Operands.Count < 3 || !IsZeroConstant(def.Operands[2]))
             return false;
         return IsSubtraction(AsLocal(def.Operands[1]), defOf, out op0, out op1);
     }
@@ -132,7 +135,7 @@ public static class FlagConditionRecovery
     {
         op0 = op1 = null;
         var def = Def(local, defOf);
-        if (def is not { OpCode: OpCode.Subtract })
+        if (def is not { OpCode: OpCode.Subtract } || def.Operands.Count < 3)
             return false;
         op0 = def.Operands[1];
         op1 = def.Operands[2];
@@ -144,7 +147,7 @@ public static class FlagConditionRecovery
     {
         op0 = op1 = null;
         var def = Def(local, defOf);
-        if (def is not { OpCode: OpCode.CheckEqual })
+        if (def is not { OpCode: OpCode.CheckEqual } || def.Operands.Count < 2)
             return false;
         return IsSignFlag(AsLocal(def.Operands[1]), defOf, out op0, out op1);
     }
@@ -154,7 +157,7 @@ public static class FlagConditionRecovery
     {
         op0 = op1 = null;
         var def = Def(local, defOf);
-        if (def is not { OpCode: OpCode.Not })
+        if (def is not { OpCode: OpCode.Not } || def.Operands.Count < 2)
             return false;
         return IsSignEqualsOverflow(AsLocal(def.Operands[1]), defOf, out op0, out op1);
     }
@@ -163,12 +166,18 @@ public static class FlagConditionRecovery
     private static bool IsNotZeroFlag(LocalVariable? local, Dictionary<LocalVariable, Instruction> defOf)
     {
         var def = Def(local, defOf);
-        return def is { OpCode: OpCode.Not } && IsZeroFlag(AsLocal(def.Operands[1]), defOf, out _, out _);
+        return def is { OpCode: OpCode.Not } && def.Operands.Count > 1 && IsZeroFlag(AsLocal(def.Operands[1]), defOf, out _, out _);
     }
 
     // And((SF==OF), !ZF), in either operand order
     private static bool IsSignGreater(Instruction and, Dictionary<LocalVariable, Instruction> defOf, out object? op0, out object? op1)
     {
+        if (and.Operands.Count < 3)
+        {
+            op0 = op1 = null;
+            return false;
+        }
+
         var left = AsLocal(and.Operands[1]);
         var right = AsLocal(and.Operands[2]);
 
@@ -184,6 +193,12 @@ public static class FlagConditionRecovery
     // Or(!(SF==OF), ZF), in either operand order
     private static bool IsSignLessOrEqual(Instruction or, Dictionary<LocalVariable, Instruction> defOf, out object? op0, out object? op1)
     {
+        if (or.Operands.Count < 3)
+        {
+            op0 = op1 = null;
+            return false;
+        }
+
         var left = AsLocal(or.Operands[1]);
         var right = AsLocal(or.Operands[2]);
 
@@ -199,7 +214,7 @@ public static class FlagConditionRecovery
     private static Instruction? Def(LocalVariable? local, Dictionary<LocalVariable, Instruction> defOf)
         => local != null && defOf.TryGetValue(local, out var def) ? def : null;
 
-    private static LocalVariable? AsLocal(object operand) => operand as LocalVariable;
+    private static LocalVariable? AsLocal(object? operand) => operand as LocalVariable;
 
     private static bool IsZeroConstant(object operand) =>
         operand switch

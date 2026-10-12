@@ -21,6 +21,7 @@ public static class SsaSimplifier
         foreach (var block in cfg.Blocks)
             foreach (var instruction in block.Instructions)
                 if (instruction.OpCode == OpCode.Move
+                    && instruction.Operands.Count >= 2
                     && instruction.Operands[0] is LocalVariable dest
                     && !parameterLocals.Contains(dest)
                     && IsForwardable(instruction.Operands[1]))
@@ -46,6 +47,7 @@ public static class SsaSimplifier
         foreach (var block in cfg.Blocks)
             foreach (var instruction in block.Instructions)
                 if (instruction.OpCode == OpCode.Move
+                    && instruction.Operands.Count >= 1
                     && instruction.Operands[0] is LocalVariable dest
                     && forwarded.ContainsKey(dest)
                     && !reads.Contains(dest))
